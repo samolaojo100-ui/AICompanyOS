@@ -1,0 +1,29 @@
+workflow: feature_development
+version: "1.0"
+
+stages:
+  - id: research
+    department: research
+    requires: []
+    produces: [research_report]
+    on_complete: architecture
+
+  - id: architecture
+    department: architecture
+    requires: [research_report]
+    produces: [architecture_document, api_contract]
+    requires_approval: [cto]
+    on_complete: development
+
+  - id: development
+    department: development
+    requires: [architecture_document, api_contract]
+    produces: [implementation]
+    on_complete: qa
+
+  - id: qa
+    department: qa
+    requires: [implementation]
+    produces: [test_report]
+    on_reject: development
+    on_complete: null

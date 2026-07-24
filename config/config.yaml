@@ -1,0 +1,18 @@
+app:
+  name: "AI Company OS"
+  environment: "development"
+
+database:
+  path: "data/company.db"
+  migrations_dir: "app/database/migrations"
+
+logging:
+  dir: "logs"
+  level: "INFO"
+
+workflows:
+  dir: "workflows"
+
+registry:
+  default_max_load: 8
+  default_priority: 100
