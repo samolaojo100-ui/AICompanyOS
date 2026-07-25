@@ -1,4 +1,8 @@
-from fastapi import FastAPI
+from datetime import datetime, timezone
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+
 from app.registry.agent_registry import AgentRegistry, AgentRecord
 from app.agents.senpai_sam import AGENT_ID as SENPAI_ID
 
@@ -18,6 +22,18 @@ async def root():
 @app.get("/health")
 async def health():
     return {"healthy": True}
+
+
+class InvokeRequest(BaseModel):
+    prompt: str
+    metadata: dict[str, str] | None = None
+
+
+class InvokeResponse(BaseModel):
+    agent_id: str
+    prompt: str
+    response: str
+    timestamp: str
 
 
 def _build_registry_snapshot() -> list[dict]:
@@ -110,3 +126,52 @@ async def agent_detail(agent_id: str):
         "status": a.status,
         "registered_at": a.registered_at,
     }
+
+
+def _current_timestamp() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+@app.post("/agents/{agent_id}/invoke", response_model=InvokeResponse)
+async def invoke_agent(agent_id: str, request: InvokeRequest):
+    registry = AgentRegistry()
+    default_priority = 100
+    default_max_load = 8
+    departments = ["ceo", "research", "architecture", "development", "qa"]
+    for dept in departments:
+        registry.register(
+            AgentRecord(
+                agent_id=f"{dept}.default",
+                department=dept,
+                capabilities=(dept,),
+                priority=default_priority,
+                max_load=default_max_load,
+            )
+        )
+    registry.register(
+        AgentRecord(agent_id=SENPAI_ID, department="research", capabilities=("research",), priority=100, max_load=1)
+    )
+
+    try:
+        registry.get(agent_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"agent '{agent_id}' not found")
+
+    # Simulated agent response logic.
+    if agent_id == SENPAI_ID:
+        reply = (
+            f"Senpai Sam has processed your request: '{request.prompt}'. "
+            "I recommend starting with research and then producing a concise summary."
+        )
+    else:
+        reply = (
+            f"Agent {agent_id} received the prompt '{request.prompt}'. "
+            "This is a simulated response from the requested department."
+        )
+
+    return InvokeResponse(
+        agent_id=agent_id,
+        prompt=request.prompt,
+        response=reply,
+        timestamp=_current_timestamp(),
+    )
