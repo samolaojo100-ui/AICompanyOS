@@ -66,3 +66,47 @@ def _build_registry_snapshot() -> list[dict]:
 async def agents_list():
     """Return a snapshot list of registered agents."""
     return {"agents": _build_registry_snapshot()}
+
+
+@app.get("/agents/{agent_id}")
+async def agent_detail(agent_id: str):
+    """Return detailed info for a single agent by `agent_id`.
+
+    Returns 404 if not found.
+    """
+    registry = AgentRegistry()
+    default_priority = 100
+    default_max_load = 8
+    departments = ["ceo", "research", "architecture", "development", "qa"]
+    for dept in departments:
+        registry.register(
+            AgentRecord(
+                agent_id=f"{dept}.default",
+                department=dept,
+                capabilities=(dept,),
+                priority=default_priority,
+                max_load=default_max_load,
+            )
+        )
+    # include senpai_sam scaffold
+    registry.register(
+        AgentRecord(agent_id=SENPAI_ID, department="research", capabilities=("research",), priority=100, max_load=1)
+    )
+
+    try:
+        a = registry.get(agent_id)
+    except KeyError:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail=f"agent '{agent_id}' not found")
+
+    return {
+        "agent_id": a.agent_id,
+        "department": a.department,
+        "capabilities": list(a.capabilities),
+        "priority": a.priority,
+        "current_load": a.current_load,
+        "max_load": a.max_load,
+        "status": a.status,
+        "registered_at": a.registered_at,
+    }
