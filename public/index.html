@@ -28,6 +28,7 @@
         <textarea id="prompt" placeholder="Ask Senpai Sam anything..."></textarea>
         <button id="send">Send</button>
         <button id="voice">🎤 Voice</button>
+        <button id="clear">Clear</button>
       </div>
       <div class="status" id="status">Ready.</div>
     </div>
@@ -71,24 +72,58 @@
           if (!res.ok) throw new Error('Server error');
           const data = await res.json();
           addBubble(data.response, 'agent');
-          speakText(data.response);
-          status.textContent = 'Ready.';
-        } catch (err) {
-          addBubble('Sorry, something went wrong.', 'agent');
-          status.textContent = 'Error communicating with Senpai Sam.';
+        saveHistory();
+        speakText(data.response);
+        status.textContent = 'Ready.';
+      } catch (err) {
+        addBubble('Sorry, something went wrong.', 'agent');
+        saveHistory();
         } finally {
           send.disabled = false;
           voice.disabled = false;
         }
       }
 
+      const clear = document.getElementById('clear');
+      const storageKey = 'senpai_sam_chat_history';
+
+      function saveHistory() {
+        const history = Array.from(chat.children).map((child) => ({
+          role: child.classList.contains('user') ? 'user' : 'agent',
+          text: child.textContent || '',
+        }));
+        localStorage.setItem(storageKey, JSON.stringify(history));
+      }
+
+      function loadHistory() {
+        try {
+          const stored = localStorage.getItem(storageKey);
+          if (!stored) return;
+          const history = JSON.parse(stored);
+          for (const item of history) {
+            addBubble(item.text, item.role);
+          }
+        } catch (err) {
+          localStorage.removeItem(storageKey);
+        }
+      }
+
+      function clearHistory() {
+        chat.innerHTML = '';
+        localStorage.removeItem(storageKey);
+        status.textContent = 'Chat cleared.';
+      }
+
       send.onclick = sendPrompt;
+      clear.onclick = clearHistory;
       prompt.addEventListener('keydown', (event) => {
         if (event.key === 'Enter' && !event.shiftKey) {
           event.preventDefault();
           sendPrompt();
         }
       });
+
+      loadHistory();
 
       voice.onclick = async () => {
         if (!('webkitSpeechRecognition' in window || 'SpeechRecognition' in window)) {
