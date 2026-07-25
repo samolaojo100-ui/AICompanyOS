@@ -33,6 +33,7 @@ from app.logging_setup.logging_setup import get_logger
 from app.messaging.bus import MessageBus
 from app.messaging.envelope import EnvelopeValidationError
 from app.registry.agent_registry import AgentRecord, AgentRegistry
+from app.agents.senpai_sam import register as register_senpai_sam
 from app.workflow.event_log import EventLog
 from app.workflow.loader import WorkflowValidationError, load_workflows_from_dir
 from app.workflow.sqlite_engine import SqliteWorkflowEngine
@@ -113,6 +114,8 @@ def bootstrap() -> int:
                 max_load=default_max_load,
             )
         )
+    # Register the Senpai Sam agent scaffold
+    register_senpai_sam(registry)
     router_logger.info(
         "Registered agents: %s", [a.agent_id for a in registry.all_agents()]
     )
