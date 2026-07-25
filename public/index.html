@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Senpai Sam Chat</title>
+    <style>
+      body { margin:0; font-family: system-ui, sans-serif; background:#0b1220; color:#e8eff9; }
+      .app { max-width:900px; margin:0 auto; padding:24px; }
+      h1 { margin:0 0 16px; font-size:2rem; }
+      .chat { border:1px solid #2f3b55; border-radius:20px; padding:16px; min-height:380px; background:#111827; overflow:auto; }
+      .bubble { margin-bottom:16px; padding:14px 18px; border-radius:18px; line-height:1.6; }
+      .bubble.user { background:#2d7fff; color:white; align-self:flex-end; }
+      .bubble.agent { background:#1b2638; color:#f3f7ff; }
+      .toolbar { margin-top:18px; display:flex; gap:10px; }
+      .toolbar textarea { flex:1; min-height:80px; border-radius:16px; border:1px solid #2f3b55; background:#08101d; color:#f8fbff; padding:14px; resize:none; }
+      .toolbar button { border:none; border-radius:16px; background:#3861ff; color:white; padding:14px 20px; cursor:pointer; font-weight:700; }
+      .toolbar button:disabled { opacity:.5; cursor:not-allowed; }
+      .status { margin-top:8px; color:#96a6c8; font-size:.95rem; }
+      .voice-status { font-size:.92rem; color:#7fd2bd; }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <h1>Senpai Sam Chat</h1>
+      <div class="chat" id="chat"></div>
+      <div class="toolbar">
+        <textarea id="prompt" placeholder="Ask Senpai Sam anything..."></textarea>
+        <button id="send">Send</button>
+        <button id="voice">🎤 Voice</button>
+      </div>
+      <div class="status" id="status">Ready.</div>
+    </div>
+    <script>
+      const chat = document.getElementById('chat');
+      const prompt = document.getElementById('prompt');
+      const send = document.getElementById('send');
+      const voice = document.getElementById('voice');
+      const status = document.getElementById('status');
+
+      function addBubble(text, role) {
+        const node = document.createElement('div');
+        node.className = 'bubble ' + role;
+        node.textContent = text;
+        chat.appendChild(node);
+        chat.scrollTop = chat.scrollHeight;
+      }
+
+      async function speakText(text) {
+        if (!('speechSynthesis' in window)) return;
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = 'en-US';
+        speechSynthesis.speak(utterance);
+      }
+
+      async function sendPrompt() {
+        const value = prompt.value.trim();
+        if (!value) return;
+        addBubble(value, 'user');
+        prompt.value = '';
+        status.textContent = 'Thinking...';
+        send.disabled = true;
+        voice.disabled = true;
+
+        try {
+          const res = await fetch('/api/agents/senpai_sam/invoke', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ prompt: value, metadata: { source: 'browser' } }),
+          });
+          if (!res.ok) throw new Error('Server error');
+          const data = await res.json();
+          addBubble(data.response, 'agent');
+          speakText(data.response);
+          status.textContent = 'Ready.';
+        } catch (err) {
+          addBubble('Sorry, something went wrong.', 'agent');
+          status.textContent = 'Error communicating with Senpai Sam.';
+        } finally {
+          send.disabled = false;
+          voice.disabled = false;
+        }
+      }
+
+      send.onclick = sendPrompt;
+      prompt.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' && !event.shiftKey) {
+          event.preventDefault();
+          sendPrompt();
+        }
+      });
+
+      voice.onclick = async () => {
+        if (!('webkitSpeechRecognition' in window || 'SpeechRecognition' in window)) {
+          status.textContent = 'Voice recognition not supported in this browser.';
+          return;
+        }
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        const recognition = new SpeechRecognition();
+        recognition.lang = 'en-US';
+        recognition.interimResults = false;
+        recognition.maxAlternatives = 1;
+        status.textContent = 'Listening...';
+        recognition.start();
+
+        recognition.onresult = (event) => {
+          const speech = event.results[0][0].transcript;
+          prompt.value = speech;
+          status.textContent = 'Captured voice input.';
+          sendPrompt();
+        };
+
+        recognition.onerror = () => {
+          status.textContent = 'Voice recognition failed. Please try again.';
+        };
+
+        recognition.onend = () => {
+          if (status.textContent === 'Listening...') {
+            status.textContent = 'Voice input ended.';
+          }
+        };
+      };
+    </script>
+  </body>
+</html>
