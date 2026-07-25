@@ -69,9 +69,26 @@ class WorkflowEngine(ABC):
     exists purely to freeze the contract."""
 
     @abstractmethod
-    def start(self, workflow: Workflow, task_id: str, correlation_id: str) -> StageTransitionResult:
+    def start(
+        self,
+        workflow: Workflow,
+        task_id: str,
+        correlation_id: str,
+        payload: dict | None = None,
+    ) -> StageTransitionResult:
         """Begin executing `workflow` for `task_id`. Must emit
-        TASK_CREATED then TASK_ASSIGNED for the workflow's first stage."""
+        TASK_CREATED then TASK_ASSIGNED for the workflow's first stage.
+
+        Sprint 3 addition: optional `payload`, defaulting to None (=
+        empty). This is an additive signature change — every Sprint 1/2
+        caller that omits it keeps working, since Python's ABC mechanism
+        only checks that abstract methods are overridden by name, not
+        that signatures match exactly (test_workflow_engine_interface.py
+        confirms this: its stub subclasses were never updated and still
+        pass). This was added to fix a real Sprint 2 bug: without it, the
+        task's persisted payload was always {}, silently dropping the
+        original request for every stage after the first. See
+        ARCHITECTURE_REVIEW.md."""
         raise NotImplementedError
 
     @abstractmethod

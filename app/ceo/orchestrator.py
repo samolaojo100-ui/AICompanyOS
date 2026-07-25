@@ -60,7 +60,7 @@ class WorkflowOrchestrator:
         the task_id. This is the Founder -> CEO entry point."""
         task_id = str(uuid.uuid4())
         correlation_id = task_id
-        transition = self._engine.start(self._workflow, task_id, correlation_id)
+        transition = self._engine.start(self._workflow, task_id, correlation_id, payload=payload)
 
         first_stage = self._workflow.get_stage(transition.to_stage)
         self._dispatch_assignment(

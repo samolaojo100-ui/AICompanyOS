@@ -16,3 +16,17 @@ workflows:
 registry:
   default_max_load: 8
   default_priority: 100
+
+# Sprint 3: LLM Gateway configuration. Defaults to fully offline — no
+# API key or network access required to run `python main.py`. To enable
+# real generation: set ANTHROPIC_API_KEY in .env and change
+# default_provider below to "anthropic". See UPGRADE_GUIDE.md.
+llm:
+  default_provider: "offline"   # "offline" | "anthropic"
+  anthropic:
+    model: "claude-sonnet-5"    # verify against current Anthropic docs before relying on this
+    timeout_seconds: 30
+  # Optional per-capability overrides, e.g. to route "coding" to a
+  # different provider than everything else:
+  # capabilities:
+  #   coding: "anthropic"

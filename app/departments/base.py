@@ -9,18 +9,31 @@ callback rather than a direct reference to a Router object, so a
 department cannot reach into the Router's internals either.
 
 Sprint 1 scope (this is the complete, non-placeholder behavior for
-this sprint — see SPRINT1_SUMMARY.md):
+that sprint — see SPRINT1_SUMMARY.md):
     - validate the incoming envelope
     - log receipt
     - emit a valid status_update back through the CEO Router
-No business-specific logic exists yet; that begins in Sprint 3.
+
+Sprint 2 addition: a TASK_ASSIGNMENT also gets a simulated COMPLETION
+reply (see SPRINT2_SUMMARY.md).
+
+Sprint 3 addition (this file, modified — see UPGRADE_GUIDE.md): two new
+OPTIONAL constructor parameters, `llm_gateway` and `llm_capability`, both
+defaulting to None. When absent (the default, and every Sprint 1/2 call
+site), behavior is byte-for-byte identical to Sprint 2 — this is what
+"backward compatible" means concretely here. When both are provided, the
+TASK_ASSIGNMENT completion payload contains real generated text from the
+LLM Gateway instead of the Sprint 2 placeholder note. Departments still
+have zero knowledge of the workflow they're part of — they don't know
+their stage id, approval requirements, or what comes next. That
+knowledge belongs entirely to the WorkflowOrchestrator/WorkflowEngine.
 """
 
 from __future__ import annotations
 
 from abc import ABC
 from logging import Logger
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from app.messaging.envelope import (
     MessageEnvelope,
@@ -29,6 +42,9 @@ from app.messaging.envelope import (
     Priority,
     new_envelope,
 )
+
+if TYPE_CHECKING:
+    from app.llm.gateway import LLMGateway
 
 SendCallback = Callable[[MessageEnvelope], None]
 
@@ -40,10 +56,19 @@ class Department(ABC):
     agent registrations, e.g. "research", "architecture".
     """
 
-    def __init__(self, name: str, logger: Logger, send_callback: SendCallback) -> None:
+    def __init__(
+        self,
+        name: str,
+        logger: Logger,
+        send_callback: SendCallback,
+        llm_gateway: "LLMGateway | None" = None,
+        llm_capability: str | None = None,
+    ) -> None:
         self._name = name
         self._logger = logger
         self._send_callback = send_callback
+        self._llm_gateway = llm_gateway
+        self._llm_capability = llm_capability
 
     @property
     def name(self) -> str:
@@ -101,20 +126,6 @@ class Department(ABC):
     )
 
     def _handle(self, message: MessageEnvelope) -> None:
-        """Sprint 1 default behavior: acknowledge actionable messages with
-        a status_update. Subclasses may override to customize the payload,
-        but must not add business logic in this sprint. Non-actionable
-        messages (status updates, approvals, rejections, completions) are
-        logged only — replying to those would create reply loops.
-
-        Sprint 2 addition: a TASK_ASSIGNMENT additionally gets a simulated
-        COMPLETION reply, standing in for "this department did its stage's
-        work." This department has zero knowledge of the workflow it's
-        part of — it doesn't know its stage id, whether approval is
-        required, or what comes next. That knowledge belongs entirely to
-        the WorkflowOrchestrator/WorkflowEngine, which is what "departments
-        never know the whole picture" (Document 07) means in practice.
-        """
         if message.type not in self._ACKNOWLEDGEABLE_TYPES:
             return
 
@@ -136,10 +147,7 @@ class Department(ABC):
                 sender=f"{self._name}.default",
                 recipient=message.sender,
                 type=MessageType.COMPLETION,
-                payload={
-                    "completed_message_id": message.message_id,
-                    "note": "Sprint 2 simulated completion — no real work performed.",
-                },
+                payload=self._build_completion_payload(message),
                 task_id=message.task_id,
                 correlation_id=message.correlation_id,
                 revision=message.revision,
@@ -147,3 +155,40 @@ class Department(ABC):
                 status=MessageStatus.DONE,
             )
             self.send_message(completion)
+
+    def _build_completion_payload(self, message: MessageEnvelope) -> dict:
+        """Sprint 2 default: a clearly-labeled simulated-work note.
+        Sprint 3: if this department was configured with an LLM Gateway
+        and capability, call it for real generated output instead. Any
+        failure here falls back to the Sprint 2 placeholder rather than
+        raising — the Gateway itself already has its own offline
+        fallback, so reaching this except block means something odd
+        happened even beyond that (e.g. a bug in the Gateway wiring);
+        the pipeline should still complete rather than crash."""
+        if self._llm_gateway is not None and self._llm_capability is not None:
+            try:
+                request_text = message.payload.get("request", str(message.payload))
+                response = self._llm_gateway.generate(
+                    capability=self._llm_capability,
+                    department=self._name,
+                    prompt=str(request_text),
+                    task_id=message.task_id,
+                    correlation_id=message.correlation_id,
+                )
+                return {
+                    "completed_message_id": message.message_id,
+                    "output": response.text,
+                    "provider": response.provider,
+                    "model": response.model,
+                }
+            except Exception as exc:  # noqa: BLE001 — last-resort guard, see docstring
+                self._logger.error(
+                    "Unexpected LLM Gateway failure for department '%s': %s",
+                    self._name,
+                    exc,
+                )
+
+        return {
+            "completed_message_id": message.message_id,
+            "note": "Sprint 2 simulated completion — no real work performed.",
+        }

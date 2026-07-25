@@ -1,31 +1,8 @@
-# Secrets
 .env
-
-# Virtual Environment
-.venv/
-
-# Runtime data
 data/
 logs/
-
-# Python cache
 __pycache__/
-*.py[cod]
-
-# Build artifacts
-build/
-dist/
-*.egg-info/
-
-# Tool caches
+*.pyc
 .mypy_cache/
 .ruff_cache/
 .pytest_cache/
-
-# IDEs
-.vscode/
-.idea/
-
-# OS files
-Thumbs.db
-.DS_Store

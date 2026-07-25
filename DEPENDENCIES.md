@@ -17,6 +17,17 @@ library; every third-party dependency must be justified here.
 
 ## Deliberately NOT used (and why)
 
+### `anthropic` SDK / `requests`
+- Sprint 3's `AnthropicProvider` (`app/llm/providers/anthropic_provider.py`)
+  calls the Anthropic Messages API using only `urllib.request` and `json`
+  (both standard library). This keeps Sprint 3 at **zero new runtime
+  dependencies** — same `pyproject.toml` dependency list as Sprint 1.
+  The tradeoff: no automatic retries, streaming, or SDK-level type
+  safety that the official `anthropic` package provides. If real
+  production usage needs those, switching is a contained change — only
+  `anthropic_provider.py` would need to change, since everything else
+  talks to the `LLMProvider` interface, not to this class directly.
+
 ### python-dotenv
 - `.env` loading is implemented as a ~15-line hand-rolled parser in
   `app/config/loader.py` instead. The format required (`KEY=VALUE` lines,

@@ -56,7 +56,13 @@ class SqliteWorkflowEngine(WorkflowEngine):
         granted = self._granted_approvals.get((task_id, stage.id), set())
         return set(stage.requires_approval).issubset(granted)
 
-    def start(self, workflow: Workflow, task_id: str, correlation_id: str) -> StageTransitionResult:
+    def start(
+        self,
+        workflow: Workflow,
+        task_id: str,
+        correlation_id: str,
+        payload: dict | None = None,
+    ) -> StageTransitionResult:
         first_stage = workflow.stages[0]
         self._tasks.create_task(
             task_id=task_id,
@@ -64,7 +70,7 @@ class SqliteWorkflowEngine(WorkflowEngine):
             workflow_name=workflow.name,
             workflow_version=workflow.version,
             current_stage=first_stage.id,
-            payload={},
+            payload=payload or {},
             status=MessageStatus.IN_PROGRESS.value,
         )
         self._events.record(

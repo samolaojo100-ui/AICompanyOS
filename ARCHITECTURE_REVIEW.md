@@ -84,9 +84,40 @@ stage, so this gap didn't block Sprint 2's goal, but it means parallel
 execution is schema-supported, not behavior-supported. Flagging so it
 isn't assumed to work.
 
-## 5. What "Router event logging with SQLite persistence" maps to
+## 5. Sprint 3: fixed a real payload-drop bug, required an additive ABC change
 
-Your Sprint 2 objective lists this as its own deliverable, distinct from
+**Bug found:** `SqliteWorkflowEngine.start()` hardcoded `payload={}` when
+creating a task, regardless of what was actually passed to
+`WorkflowOrchestrator.start_task()`. The original request text was used
+correctly for the *first* stage dispatch (which used the caller's
+in-memory `payload` directly) but silently became `{}` for every stage
+after that, since those dispatches read `task.payload` back from
+storage. This existed since Sprint 2 but had no visible effect until
+Sprint 3, when departments started actually using `payload["request"]`
+for real generation — at which point Architecture, Development, and QA
+were all generating output from an empty prompt.
+
+**Fix:** `WorkflowEngine.start()` gained a new parameter,
+`payload: dict | None = None`, defaulting to `None`. This is a change to
+the frozen Sprint 1 ABC's signature, which the Sprint 3 objective asked
+to avoid where possible — flagging it here rather than making it
+silently.
+
+**Why this is safe despite being an ABC change:** Python's `abc` module
+only checks that abstract methods are *overridden by name*; it does not
+enforce signature matching. `test_workflow_engine_interface.py`'s stub
+subclasses (written in Sprint 1, never touched since) still instantiate
+and pass without modification — concrete proof this wasn't a breaking
+change, not just an assertion that it wasn't. Every real caller
+(`SqliteWorkflowEngine.start()`, `WorkflowOrchestrator.start_task()`)
+was updated to pass the parameter through; nothing was left silently
+broken.
+
+**Recommendation:** if Sprint 4 adds a second concrete `WorkflowEngine`
+implementation, it should accept and use `payload` from day one — this
+review is the paper trail explaining why the parameter exists.
+
+## 6. What "Router event logging with SQLite persistence" maps to
 "task lifecycle/state machine." To avoid ambiguity: this is implemented
 as `MessageBus` (`app/messaging/bus.py`), which the Router calls on
 every `route()` invocation, persisting every routed message to the
@@ -110,3 +141,38 @@ mean the Router knows about the Layer 3 event vocabulary, which today it
 deliberately doesn't (only the Workflow Engine and Orchestrator do). Flag
 it back if that's what you meant and it's a small, additive change to
 make.
+
+## 7. LLM Gateway: untested-in-sandbox real provider, default-safe fallback
+
+Two decisions worth surfacing rather than burying in code comments:
+
+**Default provider is "offline," not "anthropic," even with an API key
+configured.** `app/llm/factory.py` only activates `AnthropicProvider` if
+`llm.default_provider` in `config.yaml` is explicitly set to
+`"anthropic"` AND `ANTHROPIC_API_KEY` is present. Both must be true. This
+was a deliberate choice so cloning this repo into a fresh environment
+never silently starts making paid API calls — someone has to explicitly
+opt in on two fronts (env var + config flag).
+
+**`AnthropicProvider` has never made a successful real call in this
+build environment** — this sandbox has no network access at all (see
+the container's network configuration). It's been compile-checked and
+structurally reviewed against the Messages API's documented shape, and
+the Gateway's fallback logic has been tested against a synthetic
+always-fails provider standing in for "real provider broke" — but the
+actual HTTP round-trip to `api.anthropic.com` is unverified. Treat it as
+"should work" not "known to work" until you run it somewhere with
+network access. See `SPRINT3_SUMMARY.md` for the exact verification
+steps to run.
+
+**Character-based cost estimation, not real token counting.**
+`LLMUsageLedger` estimates tokens as `(prompt_chars + completion_chars)
+// 4` — a rough heuristic, not a real tokenizer (none is in the standard
+library, and adding one would be exactly the kind of dependency the
+Dependency Policy asks to justify carefully). Good enough for relative
+comparison ("architecture used roughly 2x what research did"), not
+accurate enough for actual billing reconciliation. If real cost tracking
+matters later, the Anthropic API response includes real usage counts in
+its JSON body (`usage.input_tokens` / `usage.output_tokens`) —
+`AnthropicProvider.generate()` currently discards that field entirely
+and would need a small change to surface it through `LLMResponse`.

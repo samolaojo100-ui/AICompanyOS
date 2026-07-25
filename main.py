@@ -6,12 +6,13 @@ Startup sequence:
     2. Run database migrations
     3. Load and validate workflow YAML files
     4. Wire up Message Bus, Task Manager, Event Log, Workflow Engine
-    5. Register departments with the CEO Router
-    6. Register agents in the Agent Registry
-    7. Register the WorkflowOrchestrator as a Router observer
-    8. Start one task through the feature_development workflow and run it
+    5. Build the LLM Gateway (Sprint 3; defaults to offline-only)
+    6. Register departments with the CEO Router, passing the Gateway
+    7. Register agents in the Agent Registry
+    8. Register the WorkflowOrchestrator as a Router observer
+    9. Start one task through the feature_development workflow and run it
        to completion: Founder -> CEO -> Research -> Architecture ->
-       Development -> QA -> Done.
+       Development -> QA -> CEO -> Done.
 """
 
 from __future__ import annotations
@@ -29,11 +30,12 @@ from app.departments.architecture import ArchitectureDepartment
 from app.departments.development import DevelopmentDepartment
 from app.departments.qa import QaDepartment
 from app.departments.research import ResearchDepartment
+from app.llm.factory import build_gateway
+from app.llm.usage_ledger import LLMUsageLedger
 from app.logging_setup.logging_setup import get_logger
 from app.messaging.bus import MessageBus
 from app.messaging.envelope import EnvelopeValidationError
 from app.registry.agent_registry import AgentRecord, AgentRegistry
-from app.agents.senpai_sam import register as register_senpai_sam
 from app.workflow.event_log import EventLog
 from app.workflow.loader import WorkflowValidationError, load_workflows_from_dir
 from app.workflow.sqlite_engine import SqliteWorkflowEngine
@@ -84,6 +86,10 @@ def bootstrap() -> int:
     message_bus = MessageBus(conn)
     task_manager = TaskManager(conn)
     event_log = EventLog(conn)
+    llm_usage_ledger = LLMUsageLedger(conn)
+
+    llm_logger = get_logger("llm_gateway", logs_dir=logs_dir, level=log_level)
+    llm_gateway = build_gateway(config, llm_usage_ledger, llm_logger)
 
     router = CEORouter(logger=router_logger, message_bus=message_bus)
 
@@ -96,7 +102,14 @@ def bootstrap() -> int:
     }
     for dept_name, dept_class in department_classes.items():
         dept_logger = get_logger(dept_name, logs_dir=logs_dir, level=log_level)
-        department = dept_class(logger=dept_logger, send_callback=router.route)
+        if dept_class is CeoDepartment:
+            # CEO is an orchestration endpoint, not a workflow stage — it
+            # doesn't do "capability" work, so it gets no gateway.
+            department = dept_class(logger=dept_logger, send_callback=router.route)
+        else:
+            department = dept_class(
+                logger=dept_logger, send_callback=router.route, llm_gateway=llm_gateway
+            )
         router.register_department(department)
 
     router_logger.info("Registered departments: %s", router.registered_departments())
@@ -114,8 +127,6 @@ def bootstrap() -> int:
                 max_load=default_max_load,
             )
         )
-    # Register the Senpai Sam agent scaffold
-    register_senpai_sam(registry)
     router_logger.info(
         "Registered agents: %s", [a.agent_id for a in registry.all_agents()]
     )
@@ -157,6 +168,7 @@ def bootstrap() -> int:
         return 1
 
     events = event_log.for_task(task_id)
+    llm_totals = llm_usage_ledger.totals_by_department()
     router_logger.info(
         "=== Pipeline completed successfully for task %s. Event trail: %s ===",
         task_id,
@@ -168,6 +180,7 @@ def bootstrap() -> int:
     print(f"  Event trail: {[e.event_type.value for e in events]}")
     print(f"  Departments registered: {router.registered_departments()}")
     print(f"  Workflows loaded: {list(workflows.keys())}")
+    print(f"  LLM usage (estimated tokens by department): {llm_totals}")
     print(f"  Logs written to: {logs_dir}/")
     return 0
 
