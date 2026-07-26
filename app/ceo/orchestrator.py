@@ -16,13 +16,21 @@ waiting for a real approving department, since no dedicated approver
 department (e.g. a CTO department) exists yet. The enforcement mechanism
 itself (SqliteWorkflowEngine refusing to advance without a recorded
 approval) is real; only the act of granting the approval is a stub.
+Sprint 4 addition: three OPTIONAL constructor parameters —
+`memory_store`, `memory_retriever`, `summarizer` — all defaulting to
+None. When absent, behavior is byte-for-byte identical to Sprint 3.
+When present: retrieves recent memories for the first stage's
+department before dispatch (audit/visibility — see
+ARCHITECTURE_REVIEW.md for why this is deliberately lightweight rather
+than duplicating each department's own context_builder retrieval), and
+saves a task-level memory summary once the whole workflow reaches Done.
 """
 
 from __future__ import annotations
 
 import uuid
 from logging import Logger
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.ceo.router import CEORouter
 from app.messaging.envelope import MessageEnvelope, MessageType, Priority, new_envelope
@@ -30,6 +38,11 @@ from app.workflow.event_log import EventLog
 from app.workflow.schema import Workflow
 from app.workflow.sqlite_engine import SqliteWorkflowEngine
 from app.workflow.task_manager import TaskManager
+
+if TYPE_CHECKING:
+    from app.memory.memory_store import MemoryStore
+    from app.memory.retrieval import MemoryRetrieverInterface
+    from app.memory.summarizer import MemorySummarizer
 
 # Message types that represent "this stage's work is done" from the
 # perspective of the orchestrator driving the pipeline forward.
@@ -47,6 +60,9 @@ class WorkflowOrchestrator:
         task_manager: TaskManager,
         event_log: EventLog,
         logger: Logger,
+        memory_store: "MemoryStore | None" = None,
+        memory_retriever: "MemoryRetrieverInterface | None" = None,
+        summarizer: "MemorySummarizer | None" = None,
     ) -> None:
         self._workflow = workflow
         self._engine = engine
@@ -54,6 +70,9 @@ class WorkflowOrchestrator:
         self._tasks = task_manager
         self._events = event_log
         self._logger = logger
+        self._memory_store = memory_store
+        self._memory_retriever = memory_retriever
+        self._summarizer = summarizer
 
     def start_task(self, payload: dict[str, Any]) -> str:
         """Begin a new task through this orchestrator's workflow. Returns
@@ -63,6 +82,7 @@ class WorkflowOrchestrator:
         transition = self._engine.start(self._workflow, task_id, correlation_id, payload=payload)
 
         first_stage = self._workflow.get_stage(transition.to_stage)
+        self._retrieve_memory_before_dispatch(first_stage.department[0])
         self._dispatch_assignment(
             task_id=task_id,
             correlation_id=correlation_id,
@@ -157,6 +177,7 @@ class WorkflowOrchestrator:
                 self._workflow.name,
                 current_stage.id,
             )
+            self._save_memory_after_task_completion(task.task_id)
             return
 
         next_stage = self._workflow.get_stage(transition.to_stage)
@@ -167,6 +188,60 @@ class WorkflowOrchestrator:
             revision=transition.revision,
             payload=task.payload,
         )
+
+    def _retrieve_memory_before_dispatch(self, department: str) -> None:
+        """Sprint 4 CEO integration: retrieve recent memories for the
+        department about to receive a stage's TASK_ASSIGNMENT. This is
+        deliberately lightweight — audit/visibility logging, not prompt
+        injection — because prompt-level retrieval already happens once,
+        per department, via ContextBuilder (see
+        app/memory/context_builder.py). Doing it again here with
+        different intent avoids two components disagreeing about what
+        "relevant context" means for the same LLM call. See
+        ARCHITECTURE_REVIEW.md."""
+        if self._memory_retriever is None:
+            return
+        try:
+            recent = self._memory_retriever.retrieve_by_department(department, limit=3)
+            self._logger.info(
+                "Retrieved %d prior memories for department '%s' before dispatch.",
+                len(recent),
+                department,
+            )
+        except Exception as exc:  # noqa: BLE001 — never block dispatch over this
+            self._logger.error(
+                "Memory retrieval before dispatch failed for department '%s': %s",
+                department,
+                exc,
+            )
+
+    def _save_memory_after_task_completion(self, task_id: str) -> None:
+        """Sprint 4 CEO integration: once the entire workflow reaches
+        Done, save one task-level memory (department="ceo") summarizing
+        the whole run. Distinct from each department's own per-stage
+        memory (saved in Department._save_memory_after_completion) —
+        this is company-wide knowledge about the task as a whole, not
+        any one department's contribution to it."""
+        if self._memory_store is None:
+            return
+        try:
+            task = self._tasks.get_task(task_id)
+            request_text = str(task.payload.get("request", task.payload))
+            summary_source = f"Task completed via workflow '{self._workflow.name}': {request_text}"
+            summary = summary_source
+            if self._summarizer is not None:
+                summary = self._summarizer.summarize_output(summary_source)
+            self._memory_store.save_memory(
+                department="ceo",
+                summary=summary,
+                task_id=task_id,
+                importance=4,
+                tags=["task_completed", self._workflow.name],
+            )
+        except Exception as exc:  # noqa: BLE001 — never fail task completion over this
+            self._logger.error(
+                "Failed to save task-completion memory for task %s: %s", task_id, exc
+            )
 
     def _dispatch_assignment(
         self,

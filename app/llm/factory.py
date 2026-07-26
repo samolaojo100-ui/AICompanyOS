@@ -25,7 +25,7 @@ from app.llm.usage_ledger import LLMUsageLedger
 # so the full capability -> provider mapping is visible in one place.
 DEFAULT_CAPABILITY_MAP_KEY = "llm.capability_map"
 
-_DEFAULT_CAPABILITIES = ("research", "architecture", "coding", "review")
+_DEFAULT_CAPABILITIES = ("research", "architecture", "coding", "review", "summarization")
 
 
 def build_gateway(config: Config, usage_ledger: LLMUsageLedger, logger: Logger) -> LLMGateway:

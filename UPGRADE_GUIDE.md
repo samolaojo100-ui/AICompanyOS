@@ -1,203 +1,163 @@
-# Upgrade Guide — Sprint 2 → Sprint 3
+# Upgrade Guide — Sprint 3 -> Sprint 4
 
 Exactly which files are new, which are modified, and how to install and
-verify. Nothing in Sprint 1 or Sprint 2 was rewritten — everything below
-is additive except the four small, deliberate modifications called out
-explicitly.
+verify. Everything is additive except one one-line fix to an existing
+Sprint 3 file (`app/llm/factory.py`), called out explicitly below.
+
+(For the Sprint 2 -> Sprint 3 upgrade, see git history or SPRINT3_SUMMARY.md —
+this file now documents Sprint 3 -> Sprint 4 only.)
 
 ## New files
 
-### LLM package (all new)
+### Memory package (all new)
 ```
-app/llm/__init__.py
-app/llm/provider.py              # LLMProvider ABC, LLMResponse, LLMProviderError
-app/llm/gateway.py                # LLMGateway — capability routing + fallback
-app/llm/factory.py                # build_gateway(config, ledger, logger)
-app/llm/usage_ledger.py           # LLMUsageLedger — persists to llm_usage table
-app/llm/providers/__init__.py
-app/llm/providers/offline_provider.py   # default provider, zero network/deps
-app/llm/providers/anthropic_provider.py # real provider, stdlib urllib only
+app/memory/__init__.py
+app/memory/models.py             # MemoryRecord, DecisionRecord, KnowledgeRecord, TaskMemoryContext
+app/memory/memory_store.py       # MemoryStore -- all persistence, reuses the shared sqlite3.Connection
+app/memory/retrieval.py          # MemoryRetrieverInterface ABC + KeywordMemoryRetriever
+app/memory/summarizer.py         # MemorySummarizer -- Gateway-backed with deterministic fallback
+app/memory/context_builder.py    # ContextBuilder + LLMContext
 ```
 
 ### Migration (new)
 ```
-app/database/migrations/0003_llm_usage.sql
+app/database/migrations/0004_memory.sql
 ```
-Adds the `llm_usage` table. Applied automatically and idempotently on
-the next `python main.py` run — no manual migration step needed, same as
-Sprint 1/2's migrations.
+Adds `memories`, `decisions`, `knowledge` tables. Applied automatically
+and idempotently on the next `python main.py` run alongside migrations
+0001-0003 -- no manual step needed.
 
 ### Tests (all new)
 ```
-tests/test_llm_offline_provider.py
-tests/test_llm_gateway.py
-tests/test_llm_usage_ledger.py
-tests/test_department_llm_integration.py
-tests/test_full_pipeline_with_llm_gateway.py
+tests/test_memory_store.py
+tests/test_memory_retrieval.py
+tests/test_context_builder.py
+tests/test_department_memory.py
+tests/test_memory_integration.py
 ```
 
 ### Documentation (new)
 ```
-SPRINT3_SUMMARY.md
+SPRINT4_SUMMARY.md
 UPGRADE_GUIDE.md   (this file)
 ```
 
 ## Modified files
 
 ### `app/departments/base.py`
-**What changed:** `Department.__init__` gained two new optional
-parameters, `llm_gateway: LLMGateway | None = None` and
-`llm_capability: str | None = None`. New private method
-`_build_completion_payload()` — calls the Gateway when both are set,
-otherwise returns the exact Sprint 2 placeholder dict.
-**Why it's backward compatible:** every existing call site
-(`Department(name=..., logger=..., send_callback=...)`, and all four
-concrete subclasses called the same way) doesn't pass these new
-parameters, so they default to `None` and the method falls through to
-the original Sprint 2 behavior. Verified: all Sprint 1/2 tests that
-construct departments pass unmodified.
+**What changed:** `Department.__init__` gained three new optional
+parameters -- `context_builder`, `memory_store`, `summarizer` -- all
+defaulting to `None`. New method `_save_memory_after_completion()`.
+`_build_completion_payload()` now optionally builds an `LLMContext`
+before the Gateway call and saves a memory + decision after it.
+**Why it's backward compatible:** every existing call site (Sprint
+1/2/3 tests, `main.py` before this sprint) doesn't pass these three
+parameters, so they default to `None` and every code path behaves
+exactly as it did in Sprint 3. Verified:
+`test_backward_compatible_with_no_memory_params_at_all`.
 
 ### `app/departments/research.py`, `architecture.py`, `development.py`, `qa.py`
-**What changed:** each gained one new optional constructor parameter,
-`llm_gateway: LLMGateway | None = None`, forwarded to the base class
-along with a fixed `llm_capability` string (`"research"`,
-`"architecture"`, `"coding"`, `"review"` respectively).
+**What changed:** each gained the same three new optional parameters,
+forwarded to the base class.
 **Why it's backward compatible:** `ResearchDepartment(logger=...,
-send_callback=...)` — the exact Sprint 1/2 signature — still works.
-
-### `app/workflow/engine.py`
-**What changed:** `WorkflowEngine.start()`'s abstract signature gained
-one new optional parameter, `payload: dict | None = None`.
-**Why this one needs a closer look:** this is the one change in Sprint 3
-that touches a Sprint 1 "frozen" interface. It was necessary to fix a
-real bug (see `SPRINT3_SUMMARY.md` and `ARCHITECTURE_REVIEW.md` item 5)
-where task payloads were silently dropped after the first stage. It's
-provably non-breaking: Python's `abc` module only checks that abstract
-methods are overridden by name, not that signatures match, and
-`tests/test_workflow_engine_interface.py` — written in Sprint 1, never
-touched since — still passes unmodified as concrete proof.
-
-### `app/workflow/sqlite_engine.py`
-**What changed:** `SqliteWorkflowEngine.start()` now accepts and
-actually persists the `payload` parameter (`payload=payload or {}`)
-instead of hardcoding `payload={}`.
-**Why:** this is the actual bug fix; `engine.py` above only changed the
-interface contract, this is where the real behavior changed.
+send_callback=...)` -- the exact Sprint 1/2/3 signature -- still works.
 
 ### `app/ceo/orchestrator.py`
-**What changed:** `WorkflowOrchestrator.start_task()` now passes
-`payload=payload` into `engine.start(...)` instead of dropping it.
-**Why:** completes the bug fix — this is the caller that was losing the
-data in the first place.
+**What changed:** `WorkflowOrchestrator.__init__` gained three new
+optional parameters -- `memory_store`, `memory_retriever`, `summarizer`
+-- all defaulting to `None`. Two new private methods:
+`_retrieve_memory_before_dispatch()` (called from `start_task()`) and
+`_save_memory_after_task_completion()` (called from `on_message()` when
+a task reaches Done).
+**Why it's backward compatible:** all existing Sprint 2/3 orchestrator
+tests construct it without these three parameters and still pass
+unmodified.
 
 ### `main.py`
-**What changed:** three additions, all inside `bootstrap()`:
-1. New imports: `build_gateway`, `LLMUsageLedger`.
-2. Builds `llm_usage_ledger` and `llm_gateway` before department
-   registration.
-3. Every department except `CeoDepartment` is now constructed with
-   `llm_gateway=llm_gateway`. CEO doesn't do stage work, so it doesn't
-   get one.
-4. Final output now prints per-department LLM usage totals.
-**Why it's backward compatible:** the startup sequence, migrations,
-workflow loading, and pipeline run are unchanged in structure — this is
-additive wiring, not a rewrite. `python main.py` still does exactly what
-it did in Sprint 2, plus real (or offline) generation.
+**What changed:** builds `MemoryStore`, `KeywordMemoryRetriever`,
+`MemorySummarizer`, and `ContextBuilder` (with a small
+`department_instructions` dict), then passes them into every department
+except CEO, and into the orchestrator.
+**Why it's backward compatible:** the startup sequence and pipeline run
+structure are unchanged -- this is additive wiring.
 
-### `config/config.yaml`
-**What changed:** new `llm:` section added at the end.
-```yaml
-llm:
-  default_provider: "offline"   # "offline" | "anthropic"
-  anthropic:
-    model: "claude-sonnet-5"
-    timeout_seconds: 30
-```
-**Why it's safe:** defaults to `"offline"` — no behavior change unless
-you edit this file.
+### `app/llm/factory.py`
+**What changed:** one line. `_DEFAULT_CAPABILITIES` gained
+`"summarization"` alongside the existing `"research"`, `"architecture"`,
+`"coding"`, `"review"`.
+**Why this needed fixing:** without it, `MemorySummarizer`'s Gateway
+calls (capability `"summarization"`) would always resolve to the
+offline provider regardless of whether `llm.default_provider` was
+configured to `"anthropic"` -- an inconsistency discovered while
+testing, not a design choice. See `ARCHITECTURE_REVIEW.md` item 10.
 
-### `.env.example`
-**What changed:** documents the optional `ANTHROPIC_API_KEY` variable.
-No functional change (`.env.example` is a template, not consumed by
-code directly).
-
-### `ARCHITECTURE_REVIEW.md`, `DEPENDENCIES.md`, `README.md`
-Updated to reflect Sprint 3 — see those files directly for content;
-not re-summarized here to avoid duplication.
+### `ARCHITECTURE_REVIEW.md`, `README.md`
+Updated to reflect Sprint 4 -- see those files directly.
 
 ## What was NOT touched
 
-- `app/messaging/envelope.py` — Message Envelope, unchanged.
-- `app/ceo/router.py` — CEO Router, unchanged since Sprint 2.
-- `app/workflow/task_manager.py`, `event_log.py`, `task_state_machine.py`
-  — unchanged.
-- `app/registry/agent_registry.py` — unchanged.
-- `app/config/loader.py` — unchanged (the new `llm.*` keys work through
-  the existing dotted-key flattening with zero loader changes).
-- `app/database/connection.py`, `migrator.py` — unchanged (migration
-  0003 uses the same runner as 0001/0002).
-- Every Sprint 1 and Sprint 2 test file — unchanged, all still passing.
+- `app/messaging/envelope.py`, `app/ceo/router.py` -- unchanged since
+  Sprint 2/3.
+- `app/workflow/*` (engine, sqlite_engine, task_manager, event_log,
+  task_state_machine, schema, loader) -- completely untouched this
+  sprint.
+- `app/llm/gateway.py`, `app/llm/provider.py`, both providers,
+  `app/llm/usage_ledger.py` -- unchanged (only `factory.py`'s capability
+  list changed, not the Gateway itself).
+- `app/registry/agent_registry.py`, `app/config/loader.py`,
+  `app/database/connection.py`, `app/database/migrator.py` -- unchanged.
+- Every Sprint 1, 2, and 3 test file -- unchanged, all still passing.
 
 ## Installation steps
 
 ```bash
-# 1. Install dependencies (unchanged from Sprint 1 — still just PyYAML
-#    at runtime; see DEPENDENCIES.md for why Sprint 3 added zero new ones)
+# 1. Install dependencies (unchanged -- Sprint 4 adds zero new runtime
+#    dependencies; MemoryStore uses the same stdlib sqlite3 as every
+#    other persistence class in this codebase)
 pip install -e ".[dev]"
 
-# 2. Set up environment file
-cp .env.example .env
-# Leave ANTHROPIC_API_KEY unset to stay fully offline (default, safe,
-# zero-config). To enable real generation, see "Enabling real LLM calls"
-# below.
+# 2. .env is unchanged from Sprint 3 -- nothing new to configure for
+#    memory itself; ANTHROPIC_API_KEY still only matters if you want
+#    real (rather than offline) generation and summarization.
 
-# 3. Run — this applies migration 0003 automatically, alongside 0001/0002
+# 3. Run -- this applies migration 0004 automatically, alongside 0001-0003
 python3 main.py
 
-# 4. Run tests (80 tests total; pytest preferred, unittest as fallback)
+# 4. Run tests (119 total; pytest preferred, unittest as fallback)
 pytest
 # or, if pytest isn't installed:
 python3 -m unittest discover -s tests
 
-# 5. Static analysis (unverified in the sandbox this was built in — see
-#    SPRINT1_SUMMARY.md's Known Limitations; run these for real before
-#    treating Sprint 3 as fully verified)
+# 5. Static analysis (unverified in the sandbox this was built in;
+#    run these for real before treating Sprint 4 as fully verified)
 ruff check .
 black --check .
 mypy app
 ```
 
-## Enabling real LLM calls
+## Inspecting what got remembered
 
-1. Get an Anthropic API key.
-2. In `.env`:
-   ```
-   ANTHROPIC_API_KEY=sk-ant-your-real-key
-   ```
-3. In `config/config.yaml`, change:
-   ```yaml
-   llm:
-     default_provider: "anthropic"
-   ```
-4. Run `python3 main.py` from an environment with real network access
-   (this was never verified in the sandbox this was built in — see
-   `ARCHITECTURE_REVIEW.md` item 7 and `SPRINT3_SUMMARY.md`'s sandbox
-   caveat). Double-check the `model` string in `config.yaml` against
-   Anthropic's current documentation before relying on it.
-5. If the API call fails for any reason (bad key, network issue, rate
-   limit), the Gateway automatically falls back to the offline provider
-   and logs a warning — the pipeline will still complete, just without
-   real generated content for that call. Check `logs/llm_gateway.log`
-   and the `llm_usage` table (`success` column) to see what actually
-   happened.
+After running `python3 main.py`, the memory tables are queryable
+directly:
+
+```bash
+python3 -c "
+import sqlite3
+conn = sqlite3.connect('data/company.db')
+print('--- memories ---')
+for row in conn.execute('SELECT department, summary, importance, tags FROM memories'):
+    print(row)
+print('--- decisions ---')
+for row in conn.execute('SELECT department, decision, reason FROM decisions'):
+    print(row)
+"
+```
 
 ## Rollback
 
-Since every change is additive (except the two files with the
-documented interface extension), rolling back to Sprint 2 behavior
-without reverting any files: leave `ANTHROPIC_API_KEY` unset and
-`llm.default_provider: "offline"` in `config.yaml` (the shipped
-default). The pipeline behaves identically to Sprint 2 except that
-completion payloads now contain an `"output"` field with offline-stub
-text instead of Sprint 2's `"note"` field — everything else (routing,
-task lifecycle, event log, message bus) is untouched.
+Everything is additive. The department and orchestrator classes fully
+support running without any memory components (that's the whole point
+of the optional-parameter design) -- an actual rollback means removing
+the `context_builder=`, `memory_store=`, and `summarizer=` keyword
+arguments from the construction calls in `main.py`, or checking out the
+prior version of that file. No deeper revert is needed anywhere else.

@@ -176,3 +176,102 @@ matters later, the Anthropic API response includes real usage counts in
 its JSON body (`usage.input_tokens` / `usage.output_tokens`) —
 `AnthropicProvider.generate()` currently discards that field entirely
 and would need a small change to surface it through `LLMResponse`.
+
+## 8. Sprint 4: decision-saving lives in departments, not just the orchestrator
+
+Your Sprint 4 spec's "Department Integration" section lists "save
+important decisions" as department-level behavior, alongside "load
+memory before reasoning" and "save summaries after completion." This
+sat in tension with the design principle established since Sprint 1
+that departments have zero knowledge of the workflow they're part of —
+no stage id, no approval requirements, no notion of what "important"
+means at the pipeline level.
+
+**Resolution:** a department saves a decision whenever it successfully
+completes real LLM-backed work — not because it evaluated the work's
+significance to the workflow, but because it's recording its own
+contribution ("I decided to do X this way"), which requires no
+knowledge of the surrounding pipeline. The decision text and reason are
+mechanical (`f"Completed {capability} work for this stage."`), not a
+judgment call the department makes about importance.
+
+**Why this preserves the Sprint 1-3 decoupling:** a department still
+cannot answer "does my stage require approval," "what comes next," or
+"who reviews my output" — it just knows what it itself produced. The
+CEO Orchestrator remains the only component that reasons about workflow
+structure; it separately saves its own task-level completion memory
+(`WorkflowOrchestrator._save_memory_after_task_completion`), distinct
+from each department's per-stage memory. Two different, non-overlapping
+notions of "memory," both real:
+- Department memory = "what did I, this department, produce."
+- CEO memory = "what happened on this task, overall."
+
+## 9. Sprint 4: CEO-level memory retrieval is audit logging, not a second context path
+
+The Sprint 4 spec asks for "memory retrieval before dispatch" at the CEO
+Orchestrator level, distinct from department-level retrieval. Rather
+than have the orchestrator ALSO build an LLM context (duplicating
+`ContextBuilder`'s job with a second, possibly-inconsistent notion of
+"relevant"), `WorkflowOrchestrator._retrieve_memory_before_dispatch`
+only logs what it retrieves — it does not inject that retrieval into
+the dispatched message payload. The actual prompt-shaping retrieval
+happens exactly once, in `ContextBuilder`, per department, per LLM call.
+
+**If you want the orchestrator's retrieval to actually influence the
+dispatched payload** (e.g. attaching a `_prior_context` field departments
+could optionally read), that's a reasonable Sprint 5 extension — flagged
+here rather than built speculatively, since it would mean deciding how
+two independent retrieval results (orchestrator's + each department's
+own ContextBuilder call) should be reconciled if they disagree.
+
+## 10. A real keyword-search bug found and fixed during testing
+
+`MemoryStore.search_memories` originally used the entire multi-word
+query string as one literal `LIKE '%...%'` substring. Since
+`ContextBuilder.build()` passes whatever text the department is working
+on (e.g. `"build OAuth login"`) as the search query verbatim, and a
+saved memory might only contain `"OAuth"` — not the exact phrase `"build
+OAuth login"` — the original implementation almost never matched
+anything beyond exact-phrase coincidences. A test written specifically
+to check this (`test_build_pulls_relevant_memories_via_keyword_match`)
+caught it immediately.
+
+**Fix:** the query is split into words (skipping very short ones like
+"a"/"to"), and a memory matches if ANY word appears in its summary or
+tags, OR'd together in the SQL `WHERE` clause. Still plain SQL `LIKE` —
+no FTS5, no new dependency — just correct word-level matching instead
+of accidental phrase-level matching. This is exactly the kind of
+implementation detail the `MemoryRetrieverInterface` seam (item in
+`app/memory/retrieval.py`) was designed to let you replace later (e.g.
+with SQLite FTS5 or a real vector search) without touching
+`ContextBuilder` or any department code.
+
+## Future vector database upgrade path
+
+Everything in the Memory System was built so a semantic/vector search
+backend is a swap, not a rewrite:
+
+- `MemoryRetrieverInterface` (app/memory/retrieval.py) is the seam.
+  A `VectorMemoryRetriever(MemoryRetrieverInterface)` implementing the
+  same four methods — `retrieve_for_task`, `retrieve_recent`,
+  `retrieve_by_department`, `retrieve_related` — is a drop-in
+  replacement for `KeywordMemoryRetriever`. Only `retrieve_related`
+  would meaningfully change behavior (cosine similarity against
+  embeddings instead of SQL `LIKE`); the other three are structural
+  queries (by task_id, by recency, by department) that don't benefit
+  from vector search anyway.
+- `ContextBuilder`, every `Department`, and `WorkflowOrchestrator` all
+  depend on `MemoryRetrieverInterface`, never on `KeywordMemoryRetriever`
+  directly — swap which concrete class gets constructed in `main.py`,
+  and nothing else changes.
+- The `memories` table itself would need one addition for real vector
+  search: an embedding column (or a separate `memory_embeddings` table
+  keyed by `memories.id`, keeping the existing table untouched — likely
+  the better choice, since not every deployment will want embeddings,
+  and a separate table means the migration is additive rather than
+  altering `memories` itself).
+- Generating embeddings would be a new LLM Gateway capability
+  (`"embedding"`), following the exact same pattern as `"research"` or
+  `"summarization"` — another provider (`OpenAIEmbeddingProvider`, or
+  Anthropic's embedding-compatible offerings, or a local model) behind
+  the same `LLMProvider`-style interface.

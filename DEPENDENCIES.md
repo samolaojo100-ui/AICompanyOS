@@ -17,11 +17,24 @@ library; every third-party dependency must be justified here.
 
 ## Deliberately NOT used (and why)
 
+### A vector database / embeddings library (Sprint 4)
+- The Memory System's `search_memories`/`retrieve_related` use plain SQL
+  `LIKE` word-matching (`app/memory/memory_store.py`), not a vector
+  database or embeddings library. `MemoryRetrieverInterface`
+  (`app/memory/retrieval.py`) was specifically designed so a
+  `VectorMemoryRetriever` can be added later as a new class implementing
+  the same interface — see `ARCHITECTURE_REVIEW.md`'s "Future vector
+  database upgrade path" — without touching `ContextBuilder`,
+  `Department`, or `WorkflowOrchestrator`. Adding one now would be
+  premature: there's no evidence yet that keyword matching is
+  insufficient for this system's actual usage patterns.
+
 ### `anthropic` SDK / `requests`
 - Sprint 3's `AnthropicProvider` (`app/llm/providers/anthropic_provider.py`)
   calls the Anthropic Messages API using only `urllib.request` and `json`
-  (both standard library). This keeps Sprint 3 at **zero new runtime
-  dependencies** — same `pyproject.toml` dependency list as Sprint 1.
+  (both standard library). This keeps Sprint 3 (and Sprint 4, which adds
+  zero new runtime dependencies of its own) at the same `pyproject.toml`
+  dependency list as Sprint 1.
   The tradeoff: no automatic retries, streaming, or SDK-level type
   safety that the official `anthropic` package provides. If real
   production usage needs those, switching is a contained change — only

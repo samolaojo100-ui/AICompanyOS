@@ -7,12 +7,16 @@ Startup sequence:
     3. Load and validate workflow YAML files
     4. Wire up Message Bus, Task Manager, Event Log, Workflow Engine
     5. Build the LLM Gateway (Sprint 3; defaults to offline-only)
-    6. Register departments with the CEO Router, passing the Gateway
-    7. Register agents in the Agent Registry
-    8. Register the WorkflowOrchestrator as a Router observer
-    9. Start one task through the feature_development workflow and run it
-       to completion: Founder -> CEO -> Research -> Architecture ->
-       Development -> QA -> CEO -> Done.
+    6. Build the Memory System (Sprint 4): MemoryStore, retriever,
+       summarizer, ContextBuilder
+    7. Register departments with the CEO Router, passing the Gateway
+       and Memory System components
+    8. Register agents in the Agent Registry
+    9. Register the WorkflowOrchestrator (also memory-aware) as a
+       Router observer
+    10. Start one task through the feature_development workflow and run
+        it to completion: Founder -> CEO -> Research -> Architecture ->
+        Development -> QA -> CEO -> Done.
 """
 
 from __future__ import annotations
@@ -33,6 +37,10 @@ from app.departments.research import ResearchDepartment
 from app.llm.factory import build_gateway
 from app.llm.usage_ledger import LLMUsageLedger
 from app.logging_setup.logging_setup import get_logger
+from app.memory.context_builder import ContextBuilder
+from app.memory.memory_store import MemoryStore
+from app.memory.retrieval import KeywordMemoryRetriever
+from app.memory.summarizer import MemorySummarizer
 from app.messaging.bus import MessageBus
 from app.messaging.envelope import EnvelopeValidationError
 from app.registry.agent_registry import AgentRecord, AgentRegistry
@@ -91,6 +99,18 @@ def bootstrap() -> int:
     llm_logger = get_logger("llm_gateway", logs_dir=logs_dir, level=log_level)
     llm_gateway = build_gateway(config, llm_usage_ledger, llm_logger)
 
+    # Sprint 4: Memory System.
+    memory_store = MemoryStore(conn)
+    memory_retriever = KeywordMemoryRetriever(memory_store)
+    memory_summarizer = MemorySummarizer(llm_gateway=llm_gateway)
+    department_instructions = {
+        "research": "Focus on factual findings and cite what you considered.",
+        "architecture": "Justify structural choices; note tradeoffs.",
+        "development": "Describe what was implemented, not just that it was.",
+        "qa": "State what was verified and what, if anything, failed.",
+    }
+    context_builder = ContextBuilder(memory_retriever, department_instructions)
+
     router = CEORouter(logger=router_logger, message_bus=message_bus)
 
     department_classes = {
@@ -104,11 +124,16 @@ def bootstrap() -> int:
         dept_logger = get_logger(dept_name, logs_dir=logs_dir, level=log_level)
         if dept_class is CeoDepartment:
             # CEO is an orchestration endpoint, not a workflow stage — it
-            # doesn't do "capability" work, so it gets no gateway.
+            # doesn't do "capability" work, so it gets no gateway or memory.
             department = dept_class(logger=dept_logger, send_callback=router.route)
         else:
             department = dept_class(
-                logger=dept_logger, send_callback=router.route, llm_gateway=llm_gateway
+                logger=dept_logger,
+                send_callback=router.route,
+                llm_gateway=llm_gateway,
+                context_builder=context_builder,
+                memory_store=memory_store,
+                summarizer=memory_summarizer,
             )
         router.register_department(department)
 
@@ -140,6 +165,9 @@ def bootstrap() -> int:
         task_manager=task_manager,
         event_log=event_log,
         logger=orchestrator_logger,
+        memory_store=memory_store,
+        memory_retriever=memory_retriever,
+        summarizer=memory_summarizer,
     )
     router.add_observer(orchestrator.on_message)
 
